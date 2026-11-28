@@ -2,3 +2,4 @@
 *.pem
 *.key
 .env
+pki-out/
