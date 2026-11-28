@@ -1,0 +1,4 @@
+.vault-init/
+*.pem
+*.key
+.env
