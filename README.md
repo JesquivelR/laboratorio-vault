@@ -70,4 +70,13 @@ curl -s http://127.0.0.1:8100/v1/auth/token/lookup-self | jq .data.policies
 - El proxy habla con Vault por el nombre `vault.lab.local` (alias de red del servicio `vault`), que está en el certificado del listener, y valida la CA de laboratorio.
 - Solo el puerto 8100 del anfitrión (127.0.0.1) queda expuesto, sin TLS. En un entorno real el proxy corre junto a la aplicación (sidecar o mismo host) y el listener sigue siendo local.
 
-Falta el servidor web de ejemplo que pide su certificado de servidor a través del proxy y lo renueva.
+## Servidor web con certificado renovado
+
+Con el proxy en marcha, el perfil `proxy` levanta también `renovador-cert` y `servidor-web`. El renovador (`scripts/renovar-cert-web.sh`) pide a través del proxy un certificado con el rol `servidor-web` cada hora y lo deja en un volumen compartido; nginx lo sirve en el puerto 8443 y se recarga cada hora para tomar el nuevo.
+
+```bash
+docker compose --profile proxy up -d
+curl --cacert tls/ca.pem --resolve web.lab.local:8443:127.0.0.1 https://web.lab.local:8443/
+```
+
+El certificado dura 24 horas y se renueva cada hora, así que un fallo puntual no deja al servidor sin certificado válido. La llave privada queda en un volumen de Docker, no en el repositorio.
