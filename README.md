@@ -30,3 +30,18 @@ vault write pki_int/issue/servidor-web common_name=web.lab.local ttl=24h
 ```
 
 El certificado de la CA raíz queda en `pki-out/ca-raiz.pem` (ignorado por git) para instalarlo como confianza en los clientes de prueba. Una CA raíz con la llave dentro de Vault y en el mismo servidor que la intermedia es válida para un laboratorio; en producción la raíz se mantiene fuera de línea y solo se usa para firmar a la intermedia.
+
+## Autenticación por certificado
+
+El script `scripts/cert-auth.sh` (después de `pki.sh`) prepara el lado del servidor para que una aplicación entre a Vault con un certificado en lugar de un token:
+
+- Política `servidor-web` (`policies/servidor-web.hcl`): solo puede pedir certificados con el rol `servidor-web` y leer la cadena de la CA.
+- Rol `cliente-web` en `pki_int`: certificados de cliente con vigencia de 1 hora (máximo 24), pensados para renovarse a menudo.
+- Método `cert` con el rol `servidor-web`: acepta únicamente certificados firmados por la intermedia y con un nombre común dentro de `lab.local`. El token que entrega dura 1 hora.
+
+```bash
+./scripts/cert-auth.sh
+vault write pki_int/issue/cliente-web common_name=web.lab.local
+```
+
+El inicio de sesión con certificado exige TLS en el listener, porque Vault lee el certificado del cliente durante el saludo TLS. El listener actual va sin TLS, así que ese paso y el Vault Proxy con auto-auth se agregan a continuación.
