@@ -54,4 +54,20 @@ El inicio de sesión con certificado exige TLS en el listener, porque Vault lee 
 - Los scripts y el `healthcheck` usan `VAULT_CACERT` para confiar en la CA de laboratorio. No se desactiva la verificación del certificado en ningún sitio.
 - La llave del listener queda legible (`644`) para que el usuario del contenedor pueda leerla. Es aceptable aquí porque el puerto solo se publica en 127.0.0.1; en un entorno real la llave pertenece al usuario de Vault y el certificado lo emite una CA propia.
 
-Con el listener en TLS, el paso que sigue es el Vault Proxy con auto-auth.
+## Vault Proxy con auto-auth
+
+El Vault Proxy (`proxy/proxy.hcl`) inicia sesión en Vault con un certificado de cliente y reenvía las solicitudes de las aplicaciones locales con el token que obtiene, de modo que la aplicación no guarda ni gestiona tokens.
+
+```bash
+./scripts/cert-cliente.sh
+docker compose --profile proxy up -d vault-proxy
+curl -s http://127.0.0.1:8100/v1/auth/token/lookup-self | jq .data.policies
+```
+
+- `scripts/cert-cliente.sh` emite un certificado de 1 hora con el rol `cliente-web` y lo deja en `tls-cliente/` (ignorado por git). Se renueva volviendo a ejecutarlo.
+- El método `cert` de auto-auth usa `reload = true`, así que el proxy relee el certificado en cada inicio de sesión sin reiniciarse. El token se renueva solo mientras el certificado siga siendo válido.
+- El servicio está en el perfil `proxy` porque necesita Vault inicializado y el certificado ya emitido.
+- El proxy habla con Vault por el nombre `vault.lab.local` (alias de red del servicio `vault`), que está en el certificado del listener, y valida la CA de laboratorio.
+- Solo el puerto 8100 del anfitrión (127.0.0.1) queda expuesto, sin TLS. En un entorno real el proxy corre junto a la aplicación (sidecar o mismo host) y el listener sigue siendo local.
+
+Falta el servidor web de ejemplo que pide su certificado de servidor a través del proxy y lo renueva.

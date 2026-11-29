@@ -26,7 +26,33 @@ services:
       timeout: 3s
       retries: 12
     restart: unless-stopped
+    networks:
+      default:
+        # El certificado del listener incluye este nombre; el proxy lo usa.
+        aliases:
+          - vault.lab.local
+
+  # Vault Proxy con auto-auth por certificado. Perfil aparte porque necesita
+  # que Vault este inicializado y que existan tls-cliente/cliente.pem y .key:
+  #   docker compose --profile proxy up -d vault-proxy
+  vault-proxy:
+    image: hashicorp/vault:1.18.3
+    container_name: vault-proxy-lab
+    profiles: ["proxy"]
+    command: ["vault", "proxy", "-config=/vault/config/proxy.hcl"]
+    depends_on:
+      vault:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8100:8100"
+    volumes:
+      - ./proxy/proxy.hcl:/vault/config/proxy.hcl:ro
+      - ./tls:/vault/tls:ro
+      - ./tls-cliente:/vault/cliente:ro
+      - proxy-token:/vault/proxy
+    restart: unless-stopped
 
 volumes:
   vault-data:
   vault-logs:
+  proxy-token:
