@@ -7,7 +7,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-export VAULT_ADDR="${VAULT_ADDR:-http://127.0.0.1:8200}"
+export VAULT_ADDR="${VAULT_ADDR:-https://127.0.0.1:8200}"
+export VAULT_CACERT="${VAULT_CACERT:-$PWD/tls/ca.pem}"
 : "${VAULT_TOKEN:?Define VAULT_TOKEN (token raiz del laboratorio)}"
 
 dominio="${PKI_DOMINIO:-lab.local}"
@@ -51,4 +52,5 @@ vault write auth/cert/certs/servidor-web \
 echo
 echo "Cert auth lista. Para probar un certificado de cliente:"
 echo "  vault write pki_int/issue/cliente-web common_name=web.${dominio}"
-echo "El inicio de sesion con certificado necesita un listener con TLS (siguiente paso)."
+echo "Inicio de sesion de prueba (el listener ya usa TLS):"
+echo "  vault login -method=cert -client-cert=cliente.pem -client-key=cliente.key name=servidor-web"

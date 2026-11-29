@@ -5,7 +5,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-export VAULT_ADDR="${VAULT_ADDR:-http://127.0.0.1:8200}"
+export VAULT_ADDR="${VAULT_ADDR:-https://127.0.0.1:8200}"
+export VAULT_CACERT="${VAULT_CACERT:-$PWD/tls/ca.pem}"
 estado_dir=".vault-init"
 archivo="${estado_dir}/init.json"
 
@@ -43,4 +44,5 @@ vault status
 echo
 echo "Listo. Para usar el token raiz en esta terminal:"
 echo "  export VAULT_ADDR=${VAULT_ADDR}"
+echo "  export VAULT_CACERT=${VAULT_CACERT}"
 echo "  export VAULT_TOKEN=\$(jq -r .root_token ${archivo})"

@@ -6,7 +6,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-export VAULT_ADDR="${VAULT_ADDR:-http://127.0.0.1:8200}"
+export VAULT_ADDR="${VAULT_ADDR:-https://127.0.0.1:8200}"
+export VAULT_CACERT="${VAULT_CACERT:-$PWD/tls/ca.pem}"
 : "${VAULT_TOKEN:?Define VAULT_TOKEN (token raiz del laboratorio)}"
 
 dominio="${PKI_DOMINIO:-lab.local}"
