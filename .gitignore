@@ -1,0 +1,7 @@
+.vault-init/
+*.pem
+*.key
+.env
+pki-out/
+tls/
+tls-cliente/

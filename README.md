@@ -1,3 +1,165 @@
 # Laboratorio de Vault
 
-HashiCorp Vault con PKI, cert auth, Vault Proxy, JWT/OIDC para CI, Kubernetes auth y KV v2.
+Laboratorio local de HashiCorp Vault para practicar una infraestructura de llaves públicas (PKI) con CA raíz e intermedia, autenticación por certificado, Vault Proxy con auto-auth y auditoría. Todo corre en Docker Compose, con almacenamiento raft y TLS, sin modo dev y sin recursos en la nube.
+
+Esta primera parte cubre PKI y autenticación. La segunda parte (JWT/OIDC para GitHub Actions, Kubernetes auth y KV v2 con control dual) se agrega en una rama posterior.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    subgraph anfitrion["Anfitrión (127.0.0.1)"]
+        cli["CLI de vault y scripts"]
+        web["servidor-web (nginx, :8443)"]
+    end
+    subgraph compose["Docker Compose"]
+        vault["vault (raft, TLS, :8200)"]
+        proxy["vault-proxy (auto-auth, :8100)"]
+        renov["renovador-cert (cada hora)"]
+        audit[("vault-logs: audit.log")]
+        certs[("certs-web")]
+    end
+    cli -->|token raíz, TLS| vault
+    proxy -->|inicia sesión con certificado de cliente| vault
+    renov -->|pide certificado de servidor| proxy
+    renov -->|escribe| certs
+    web -->|lee| certs
+    vault -->|audit device de archivo| audit
+    vault --- pki["pki_raiz -> pki_int"]
+```
+
+La CA raíz firma solo a la intermedia; la intermedia emite los certificados de servidor (`servidor-web`) y de cliente (`cliente-web`). El proxy se autentica con un certificado de cliente de 1 hora y el renovador usa el token del proxy para pedir cada hora el certificado que sirve nginx.
+
+## Componentes
+
+| Componente | Archivo | Qué hace |
+| --- | --- | --- |
+| Vault | `docker-compose.yml`, `config/vault.hcl` | Servidor con raft y listener TLS |
+| Inicialización | `scripts/init.sh` | Inicializa y des-sella; guarda llaves en `.vault-init/` |
+| TLS del listener | `scripts/tls.sh` | CA de laboratorio y certificado para el listener |
+| PKI | `scripts/pki.sh` | CA raíz, CA intermedia y rol `servidor-web` |
+| Cert auth | `scripts/cert-auth.sh`, `policies/servidor-web.hcl` | Método `cert`, política mínima y rol `cliente-web` |
+| Vault Proxy | `proxy/proxy.hcl`, `scripts/cert-cliente.sh` | Auto-auth con certificado de cliente |
+| Servidor web | `web/nginx.conf`, `scripts/renovar-cert-web.sh` | nginx con certificado renovado cada hora |
+| Auditoría | `scripts/audit.sh`, `scripts/consultar-audit.sh` | Audit device de archivo y consultas con jq |
+
+## Orden de ejecución
+
+1. `./scripts/tls.sh` y `docker compose up -d`
+2. `./scripts/init.sh`
+3. `./scripts/pki.sh`
+4. `./scripts/cert-auth.sh`
+5. `./scripts/audit.sh`
+6. `./scripts/cert-cliente.sh` y `docker compose --profile proxy up -d`
+
+Los detalles de cada paso están en las secciones siguientes.
+
+## Costos
+
+El laboratorio no crea recursos en ninguna nube: usa solo contenedores locales, así que el costo es cero. Necesita unos 300 MB de memoria para Vault y los contenedores auxiliares.
+
+## Limpieza
+
+```bash
+docker compose --profile proxy down -v
+rm -rf .vault-init pki-out tls tls-cliente
+```
+
+La opción `-v` borra los volúmenes (datos de Vault, audit log y certificados del servidor web). Sin ella, el estado se conserva entre reinicios, pero Vault vuelve sellado y hay que ejecutar de nuevo `./scripts/init.sh`.
+
+## Arranque local
+
+Requisitos: Docker con Compose, el binario `vault`, `jq` y `openssl`.
+
+```bash
+./scripts/tls.sh
+docker compose up -d
+./scripts/init.sh
+export VAULT_ADDR=https://127.0.0.1:8200
+export VAULT_CACERT=$PWD/tls/ca.pem
+export VAULT_TOKEN=$(jq -r .root_token .vault-init/init.json)
+vault status
+```
+
+Vault corre con almacenamiento raft (sin modo dev) y el puerto solo se publica en 127.0.0.1. El script de inicialización guarda las llaves de des-sellado y el token raíz en `.vault-init/`, que está ignorado por git. Es un laboratorio: en un entorno real esas llaves se reparten entre personas distintas o se usa auto-unseal.
+
+## PKI con CA raíz e intermedia
+
+El script `scripts/pki.sh` monta dos motores PKI y se puede ejecutar varias veces sin duplicar nada:
+
+- `pki_raiz`: CA raíz con curva P-256 y vigencia de 10 años. Solo firma a la intermedia.
+- `pki_int`: CA intermedia firmada por la raíz (5 años). Es la que emite certificados.
+- Rol `servidor-web` en `pki_int`: solo subdominios de `lab.local` (cambia el dominio con `PKI_DOMINIO`), sin IP en los SAN, certificados de servidor con vigencia de 24 horas por defecto y máximo de 72.
+
+```bash
+./scripts/pki.sh
+vault write pki_int/issue/servidor-web common_name=web.lab.local ttl=24h
+```
+
+El certificado de la CA raíz queda en `pki-out/ca-raiz.pem` (ignorado por git) para instalarlo como confianza en los clientes de prueba. Una CA raíz con la llave dentro de Vault y en el mismo servidor que la intermedia es válida para un laboratorio; en producción la raíz se mantiene fuera de línea y solo se usa para firmar a la intermedia.
+
+## Autenticación por certificado
+
+El script `scripts/cert-auth.sh` (después de `pki.sh`) prepara el lado del servidor para que una aplicación entre a Vault con un certificado en lugar de un token:
+
+- Política `servidor-web` (`policies/servidor-web.hcl`): solo puede pedir certificados con el rol `servidor-web` y leer la cadena de la CA.
+- Rol `cliente-web` en `pki_int`: certificados de cliente con vigencia de 1 hora (máximo 24), pensados para renovarse a menudo.
+- Método `cert` con el rol `servidor-web`: acepta únicamente certificados firmados por la intermedia y con un nombre común dentro de `lab.local`. El token que entrega dura 1 hora.
+
+```bash
+./scripts/cert-auth.sh
+vault write pki_int/issue/cliente-web common_name=web.lab.local
+```
+
+## Listener con TLS
+
+El inicio de sesión con certificado exige TLS en el listener, porque Vault lee el certificado del cliente durante el saludo TLS. Por eso `scripts/tls.sh` crea (una sola vez) una CA de laboratorio y un certificado para `localhost`, `127.0.0.1` y `vault.lab.local` en `tls/`, que está ignorado por git, y `config/vault.hcl` los usa con TLS 1.2 como mínimo.
+
+- La verificación del certificado del cliente es opcional (`tls_require_and_verify_client_cert = false`): quien no presenta certificado sigue entrando con token, y quien lo presenta se valida contra la CA registrada en cert auth.
+- Los scripts y el `healthcheck` usan `VAULT_CACERT` para confiar en la CA de laboratorio. No se desactiva la verificación del certificado en ningún sitio.
+- La llave del listener queda legible (`644`) para que el usuario del contenedor pueda leerla. Es aceptable aquí porque el puerto solo se publica en 127.0.0.1; en un entorno real la llave pertenece al usuario de Vault y el certificado lo emite una CA propia.
+
+## Vault Proxy con auto-auth
+
+El Vault Proxy (`proxy/proxy.hcl`) inicia sesión en Vault con un certificado de cliente y reenvía las solicitudes de las aplicaciones locales con el token que obtiene, de modo que la aplicación no guarda ni gestiona tokens.
+
+```bash
+./scripts/cert-cliente.sh
+docker compose --profile proxy up -d vault-proxy
+curl -s http://127.0.0.1:8100/v1/auth/token/lookup-self | jq .data.policies
+```
+
+- `scripts/cert-cliente.sh` emite un certificado de 1 hora con el rol `cliente-web` y lo deja en `tls-cliente/` (ignorado por git). Se renueva volviendo a ejecutarlo.
+- El método `cert` de auto-auth usa `reload = true`, así que el proxy relee el certificado en cada inicio de sesión sin reiniciarse. El token se renueva solo mientras el certificado siga siendo válido.
+- El servicio está en el perfil `proxy` porque necesita Vault inicializado y el certificado ya emitido.
+- El proxy habla con Vault por el nombre `vault.lab.local` (alias de red del servicio `vault`), que está en el certificado del listener, y valida la CA de laboratorio.
+- Solo el puerto 8100 del anfitrión (127.0.0.1) queda expuesto, sin TLS. En un entorno real el proxy corre junto a la aplicación (sidecar o mismo host) y el listener sigue siendo local.
+
+## Servidor web con certificado renovado
+
+Con el proxy en marcha, el perfil `proxy` levanta también `renovador-cert` y `servidor-web`. El renovador (`scripts/renovar-cert-web.sh`) pide a través del proxy un certificado con el rol `servidor-web` cada hora y lo deja en un volumen compartido; nginx lo sirve en el puerto 8443 y se recarga cada hora para tomar el nuevo.
+
+```bash
+docker compose --profile proxy up -d
+curl --cacert tls/ca.pem --resolve web.lab.local:8443:127.0.0.1 https://web.lab.local:8443/
+```
+
+El certificado dura 24 horas y se renueva cada hora, así que un fallo puntual no deja al servidor sin certificado válido. La llave privada queda en un volumen de Docker, no en el repositorio.
+
+## Audit log
+
+Vault no registra nada por defecto: hay que habilitar un audit device. `scripts/audit.sh` activa uno de tipo archivo que escribe una línea JSON por solicitud y por respuesta en `/vault/logs/audit.log` (volumen `vault-logs`, permisos 0600).
+
+```bash
+./scripts/audit.sh
+./scripts/consultar-audit.sh logins
+```
+
+`scripts/consultar-audit.sh` lee el archivo dentro del contenedor y filtra con `jq`:
+
+- `logins`: inicios de sesión, con la ruta, la política y el TTL del token entregado.
+- `errores`: solicitudes que terminaron en error.
+- `rutas`: cantidad de solicitudes por ruta.
+- `ultimas`: las 10 últimas solicitudes.
+
+Los valores sensibles (tokens, certificados, secretos) se guardan con un hash HMAC-SHA256 y no en claro; sirven para comparar, no para recuperar el dato. Si el audit device no puede escribir, Vault rechaza las solicitudes, así que en un entorno real conviene tener más de uno y rotar el archivo con `logrotate` y una señal `SIGHUP`.
