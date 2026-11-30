@@ -1,6 +1,71 @@
 # Laboratorio de Vault
 
-HashiCorp Vault con PKI, cert auth, Vault Proxy, JWT/OIDC para CI, Kubernetes auth y KV v2.
+Laboratorio local de HashiCorp Vault para practicar una infraestructura de llaves públicas (PKI) con CA raíz e intermedia, autenticación por certificado, Vault Proxy con auto-auth y auditoría. Todo corre en Docker Compose, con almacenamiento raft y TLS, sin modo dev y sin recursos en la nube.
+
+Esta primera parte cubre PKI y autenticación. La segunda parte (JWT/OIDC para GitHub Actions, Kubernetes auth y KV v2 con control dual) se agrega en una rama posterior.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    subgraph anfitrion["Anfitrión (127.0.0.1)"]
+        cli["CLI de vault y scripts"]
+        web["servidor-web (nginx, :8443)"]
+    end
+    subgraph compose["Docker Compose"]
+        vault["vault (raft, TLS, :8200)"]
+        proxy["vault-proxy (auto-auth, :8100)"]
+        renov["renovador-cert (cada hora)"]
+        audit[("vault-logs: audit.log")]
+        certs[("certs-web")]
+    end
+    cli -->|token raíz, TLS| vault
+    proxy -->|inicia sesión con certificado de cliente| vault
+    renov -->|pide certificado de servidor| proxy
+    renov -->|escribe| certs
+    web -->|lee| certs
+    vault -->|audit device de archivo| audit
+    vault --- pki["pki_raiz -> pki_int"]
+```
+
+La CA raíz firma solo a la intermedia; la intermedia emite los certificados de servidor (`servidor-web`) y de cliente (`cliente-web`). El proxy se autentica con un certificado de cliente de 1 hora y el renovador usa el token del proxy para pedir cada hora el certificado que sirve nginx.
+
+## Componentes
+
+| Componente | Archivo | Qué hace |
+| --- | --- | --- |
+| Vault | `docker-compose.yml`, `config/vault.hcl` | Servidor con raft y listener TLS |
+| Inicialización | `scripts/init.sh` | Inicializa y des-sella; guarda llaves en `.vault-init/` |
+| TLS del listener | `scripts/tls.sh` | CA de laboratorio y certificado para el listener |
+| PKI | `scripts/pki.sh` | CA raíz, CA intermedia y rol `servidor-web` |
+| Cert auth | `scripts/cert-auth.sh`, `policies/servidor-web.hcl` | Método `cert`, política mínima y rol `cliente-web` |
+| Vault Proxy | `proxy/proxy.hcl`, `scripts/cert-cliente.sh` | Auto-auth con certificado de cliente |
+| Servidor web | `web/nginx.conf`, `scripts/renovar-cert-web.sh` | nginx con certificado renovado cada hora |
+| Auditoría | `scripts/audit.sh`, `scripts/consultar-audit.sh` | Audit device de archivo y consultas con jq |
+
+## Orden de ejecución
+
+1. `./scripts/tls.sh` y `docker compose up -d`
+2. `./scripts/init.sh`
+3. `./scripts/pki.sh`
+4. `./scripts/cert-auth.sh`
+5. `./scripts/audit.sh`
+6. `./scripts/cert-cliente.sh` y `docker compose --profile proxy up -d`
+
+Los detalles de cada paso están en las secciones siguientes.
+
+## Costos
+
+El laboratorio no crea recursos en ninguna nube: usa solo contenedores locales, así que el costo es cero. Necesita unos 300 MB de memoria para Vault y los contenedores auxiliares.
+
+## Limpieza
+
+```bash
+docker compose --profile proxy down -v
+rm -rf .vault-init pki-out tls tls-cliente
+```
+
+La opción `-v` borra los volúmenes (datos de Vault, audit log y certificados del servidor web). Sin ella, el estado se conserva entre reinicios, pero Vault vuelve sellado y hay que ejecutar de nuevo `./scripts/init.sh`.
 
 ## Arranque local
 
