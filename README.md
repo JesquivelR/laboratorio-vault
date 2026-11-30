@@ -180,3 +180,20 @@ GITHUB_REPO=<dueño>/laboratorio-vault ./scripts/jwt-github.sh
 ```
 
 Para que el workflow funcione, GitHub debe poder alcanzar Vault: define la variable de repositorio `VAULT_ADDR` con una URL pública. El Vault local del laboratorio no lo está, así que esta parte se prueba con un túnel temporal o un Vault de prueba, nunca exponiendo el token raíz.
+
+## Autenticación Kubernetes con kind
+
+`scripts/k8s-auth.sh` levanta un clúster kind y hace que una aplicación lea su secreto con el token de su cuenta de servicio, sin credenciales de Vault en los manifiestos:
+
+- Clúster `vault-lab` (`k8s/kind-config.yaml`). El contenedor de Vault se conecta a la red `kind` con el alias `vault.lab.local`, el nombre que incluye su certificado.
+- Método `kubernetes` configurado con la dirección interna del nodo de control y su CA. Como Vault corre fuera del clúster, usa el token de cada aplicación para llamar a TokenReview, por eso `k8s/app-demo.yaml` da a la cuenta `app-demo` el rol `system:auth-delegator`.
+- Rol `app-demo` limitado a la cuenta de servicio `app-demo` del namespace `demo`, con la política `app-k8s` (`policies/app-k8s.hcl`): lectura de `secretos-k8s/data/app-demo` y nada más. El token dura 10 minutos.
+- El Deployment inicia sesión con el token proyectado en `/var/run/secrets/kubernetes.io/serviceaccount/token`, lee el secreto e imprime el campo `usuario`. Corre sin root, con el sistema de archivos de solo lectura y sin capacidades.
+
+```bash
+export VAULT_TOKEN=<token raíz del laboratorio>
+./scripts/k8s-auth.sh
+kubectl -n demo logs deployment/app-demo   # debe imprimir: app-demo
+```
+
+Requiere docker, kind, kubectl y el binario vault. Para borrar el clúster: `kind delete cluster --name vault-lab`.
