@@ -80,3 +80,21 @@ curl --cacert tls/ca.pem --resolve web.lab.local:8443:127.0.0.1 https://web.lab.
 ```
 
 El certificado dura 24 horas y se renueva cada hora, así que un fallo puntual no deja al servidor sin certificado válido. La llave privada queda en un volumen de Docker, no en el repositorio.
+
+## Audit log
+
+Vault no registra nada por defecto: hay que habilitar un audit device. `scripts/audit.sh` activa uno de tipo archivo que escribe una línea JSON por solicitud y por respuesta en `/vault/logs/audit.log` (volumen `vault-logs`, permisos 0600).
+
+```bash
+./scripts/audit.sh
+./scripts/consultar-audit.sh logins
+```
+
+`scripts/consultar-audit.sh` lee el archivo dentro del contenedor y filtra con `jq`:
+
+- `logins`: inicios de sesión, con la ruta, la política y el TTL del token entregado.
+- `errores`: solicitudes que terminaron en error.
+- `rutas`: cantidad de solicitudes por ruta.
+- `ultimas`: las 10 últimas solicitudes.
+
+Los valores sensibles (tokens, certificados, secretos) se guardan con un hash HMAC-SHA256 y no en claro; sirven para comparar, no para recuperar el dato. Si el audit device no puede escribir, Vault rechaza las solicitudes, así que en un entorno real conviene tener más de uno y rotar el archivo con `logrotate` y una señal `SIGHUP`.
