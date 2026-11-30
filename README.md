@@ -41,6 +41,7 @@ La CA raíz firma solo a la intermedia; la intermedia emite los certificados de 
 | Cert auth | `scripts/cert-auth.sh`, `policies/servidor-web.hcl` | Método `cert`, política mínima y rol `cliente-web` |
 | Vault Proxy | `proxy/proxy.hcl`, `scripts/cert-cliente.sh` | Auto-auth con certificado de cliente |
 | Servidor web | `web/nginx.conf`, `scripts/renovar-cert-web.sh` | nginx con certificado renovado cada hora |
+| JWT/OIDC | `scripts/jwt-github.sh`, `policies/github-ci.hcl`, `.github/workflows/leer-secreto.yml` | Rol de GitHub Actions limitado por repositorio y rama |
 | Auditoría | `scripts/audit.sh`, `scripts/consultar-audit.sh` | Audit device de archivo y consultas con jq |
 
 ## Orden de ejecución
@@ -51,6 +52,7 @@ La CA raíz firma solo a la intermedia; la intermedia emite los certificados de 
 4. `./scripts/cert-auth.sh`
 5. `./scripts/audit.sh`
 6. `./scripts/cert-cliente.sh` y `docker compose --profile proxy up -d`
+7. `./scripts/jwt-github.sh` (opcional, para el workflow de GitHub Actions)
 
 Los detalles de cada paso están en las secciones siguientes.
 
@@ -163,3 +165,18 @@ Vault no registra nada por defecto: hay que habilitar un audit device. `scripts/
 - `ultimas`: las 10 últimas solicitudes.
 
 Los valores sensibles (tokens, certificados, secretos) se guardan con un hash HMAC-SHA256 y no en claro; sirven para comparar, no para recuperar el dato. Si el audit device no puede escribir, Vault rechaza las solicitudes, así que en un entorno real conviene tener más de uno y rotar el archivo con `logrotate` y una señal `SIGHUP`.
+
+## Autenticación JWT/OIDC para GitHub Actions
+
+El script `scripts/jwt-github.sh` permite que un workflow lea un secreto sin guardar ningún token de Vault en GitHub:
+
+- Método `jwt` configurado con el emisor `https://token.actions.githubusercontent.com`.
+- Rol `github-ci` que solo acepta tokens cuyo `sub` sea `repo:<dueño>/<repo>:ref:refs/heads/<rama>` (por defecto este repositorio y la rama `main`) y cuya audiencia sea `https://github.com/<dueño>`. Otras ramas, pull requests y repositorios reciben un rechazo.
+- Política `github-ci` (`policies/github-ci.hcl`): lectura de `secretos-ci/data/demo`, nada más. El token dura 10 minutos.
+- El workflow `.github/workflows/leer-secreto.yml` se lanza a mano, pide su token OIDC (`id-token: write`) y lee el secreto con `hashicorp/vault-action`.
+
+```bash
+GITHUB_REPO=<dueño>/laboratorio-vault ./scripts/jwt-github.sh
+```
+
+Para que el workflow funcione, GitHub debe poder alcanzar Vault: define la variable de repositorio `VAULT_ADDR` con una URL pública. El Vault local del laboratorio no lo está, así que esta parte se prueba con un túnel temporal o un Vault de prueba, nunca exponiendo el token raíz.
