@@ -1,8 +1,17 @@
 # Laboratorio de Vault
 
-Laboratorio local de HashiCorp Vault para practicar una infraestructura de llaves públicas (PKI) con CA raíz e intermedia, autenticación por certificado, Vault Proxy con auto-auth y auditoría. Todo corre en Docker Compose, con almacenamiento raft y TLS, sin modo dev y sin recursos en la nube.
+Laboratorio local de HashiCorp Vault para practicar una infraestructura de llaves públicas (PKI) con CA raíz e intermedia, autenticación por certificado, Vault Proxy con auto-auth, auditoría, acceso desde GitHub Actions (JWT/OIDC) y Kubernetes, y secretos separados por equipo con políticas como código. Todo corre en Docker Compose, con almacenamiento raft y TLS, sin modo dev y sin recursos en la nube.
 
-Esta primera parte cubre PKI y autenticación. La segunda parte (JWT/OIDC para GitHub Actions, Kubernetes auth y KV v2 con control dual) se agrega en una rama posterior.
+## Qué se practica
+
+| Tema | Sección |
+| --- | --- |
+| CA raíz e intermedia, certificados de corta vida | PKI con CA raíz e intermedia |
+| Aplicaciones sin tokens: certificado de cliente y Vault Proxy | Autenticación por certificado, Vault Proxy con auto-auth |
+| Trazabilidad de cada solicitud | Audit log |
+| CI sin secretos almacenados | Autenticación JWT/OIDC para GitHub Actions |
+| Cargas en Kubernetes que leen su secreto | Autenticación Kubernetes con kind |
+| Aislamiento entre equipos y control de versiones | KV v2 con control dual, Políticas como código |
 
 ## Arquitectura
 
@@ -43,6 +52,9 @@ La CA raíz firma solo a la intermedia; la intermedia emite los certificados de 
 | Servidor web | `web/nginx.conf`, `scripts/renovar-cert-web.sh` | nginx con certificado renovado cada hora |
 | JWT/OIDC | `scripts/jwt-github.sh`, `policies/github-ci.hcl`, `.github/workflows/leer-secreto.yml` | Rol de GitHub Actions limitado por repositorio y rama |
 | Auditoría | `scripts/audit.sh`, `scripts/consultar-audit.sh` | Audit device de archivo y consultas con jq |
+| Kubernetes auth | `scripts/k8s-auth.sh`, `k8s/`, `policies/app-k8s.hcl` | Aplicación en kind que lee su secreto con su cuenta de servicio |
+| KV v2 por equipo | `scripts/kv-equipos.sh`, `policies/equipo-a.hcl`, `policies/equipo-b.hcl` | Rutas y políticas separadas con check-and-set |
+| Políticas como código | `scripts/politicas.sh`, `scripts/probar-politicas.sh` | Carga las políticas y prueba el aislamiento |
 
 ## Orden de ejecución
 
@@ -53,6 +65,11 @@ La CA raíz firma solo a la intermedia; la intermedia emite los certificados de 
 5. `./scripts/audit.sh`
 6. `./scripts/cert-cliente.sh` y `docker compose --profile proxy up -d`
 7. `./scripts/jwt-github.sh` (opcional, para el workflow de GitHub Actions)
+8. `./scripts/k8s-auth.sh` (opcional, requiere kind y kubectl)
+9. `./scripts/kv-equipos.sh`
+10. `./scripts/politicas.sh` y `./scripts/probar-politicas.sh`
+
+Los pasos 3 a 5 y 7 a 10 usan `VAULT_ADDR`, `VAULT_CACERT` y `VAULT_TOKEN` exportados como en "Arranque local".
 
 Los detalles de cada paso están en las secciones siguientes.
 
@@ -60,11 +77,22 @@ Los detalles de cada paso están en las secciones siguientes.
 
 El laboratorio no crea recursos en ninguna nube: usa solo contenedores locales, así que el costo es cero. Necesita unos 300 MB de memoria para Vault y los contenedores auxiliares.
 
+## Advertencias de seguridad
+
+Este laboratorio es para aprender, no para producción:
+
+- El token raíz y las llaves de des-sellado quedan en `.vault-init/` en texto plano. En un entorno real se reparten con Shamir entre personas distintas o se usa auto-unseal, y el token raíz se revoca después de la configuración inicial.
+- Las contraseñas de `ana` y `beto` son de laboratorio. Cámbialas con `CLAVE_EQUIPO_A` y `CLAVE_EQUIPO_B`, o usa un método de identidad real.
+- Todos los puertos se publican solo en `127.0.0.1`. No expongas Vault a internet para probar el workflow de GitHub Actions sin TLS válido y sin restringir el origen.
+- La CA raíz vive en el mismo Vault que la intermedia; en producción la raíz se mantiene fuera de línea.
+- Los scripts de JWT/OIDC, Kubernetes y KV se escribieron siguiendo la documentación de Vault y se revisaron con `bash -n`, pero requieren Docker, kind o un Vault accesible para ejecutarse de punta a punta.
+
 ## Limpieza
 
 ```bash
 docker compose --profile proxy down -v
 rm -rf .vault-init pki-out tls tls-cliente
+kind delete cluster --name vault-lab
 ```
 
 La opción `-v` borra los volúmenes (datos de Vault, audit log y certificados del servidor web). Sin ella, el estado se conserva entre reinicios, pero Vault vuelve sellado y hay que ejecutar de nuevo `./scripts/init.sh`.
