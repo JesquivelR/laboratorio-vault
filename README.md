@@ -214,3 +214,22 @@ vault login -method=userpass username=ana
 vault kv get equipos/equipo-a/base-datos    # permitido
 vault kv get equipos/equipo-b/base-datos    # permission denied
 ```
+
+## Políticas como código y pruebas de aislamiento
+
+Las políticas viven en `policies/` y son la única fuente de verdad. `scripts/politicas.sh` formatea y carga cada archivo (el nombre de la política es el del archivo sin `.hcl`) y borra las políticas de Vault que ya no tienen archivo, salvo `root` y `default`. Así, revisar un cambio de permisos es revisar un diff.
+
+`scripts/probar-politicas.sh` comprueba que cada identidad solo ve lo suyo:
+
+- `ana` lee `equipos/equipo-a` y recibe `permission denied` en `equipos/equipo-b`, al leer y al escribir.
+- `beto` hace lo inverso y tampoco puede listar la ruta del equipo A.
+- Ningún usuario de equipo lee los secretos de CI.
+- La política `github-ci` lee `secretos-ci/demo` y nada más; `app-k8s` solo lee `secretos-k8s/app-demo`. Estas dos se comprueban con `vault token capabilities` sobre un token temporal de cinco minutos.
+
+```bash
+export VAULT_TOKEN=<token raíz del laboratorio>
+./scripts/politicas.sh
+./scripts/probar-politicas.sh
+```
+
+El script de pruebas imprime `OK` o `FALLO` por comprobación y termina con código 1 si alguna falla, así que se puede usar como paso de CI. Omite las comprobaciones de CI y Kubernetes si esas políticas todavía no existen.
