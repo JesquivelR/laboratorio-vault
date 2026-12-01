@@ -1,0 +1,81 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app-demo
+  namespace: demo
+---
+# Vault valida el token de la aplicacion llamando a la API de Kubernetes
+# (TokenReview), por eso la cuenta necesita el rol system:auth-delegator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-token-review
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: app-demo
+    namespace: demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-demo
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: app-demo
+  template:
+    metadata:
+      labels:
+        app: app-demo
+    spec:
+      serviceAccountName: app-demo
+      containers:
+        - name: app
+          image: hashicorp/vault:1.18.3
+          env:
+            - name: VAULT_ADDR
+              value: "https://vault.lab.local:8200"
+            - name: VAULT_CACERT
+              value: /vault/tls/ca.pem
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Inicia sesion con el token de la cuenta de servicio y lee su secreto.
+              jwt="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+              export VAULT_TOKEN="$(vault write -field=token auth/kubernetes/login role=app-demo jwt="$jwt")"
+              vault kv get -field=usuario secretos-k8s/app-demo
+              sleep 3600
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 100
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /vault/tls
+              readOnly: true
+      volumes:
+        - name: vault-ca
+          configMap:
+            name: vault-ca
