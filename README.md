@@ -197,3 +197,20 @@ kubectl -n demo logs deployment/app-demo   # debe imprimir: app-demo
 ```
 
 Requiere docker, kind, kubectl y el binario vault. Para borrar el clúster: `kind delete cluster --name vault-lab`.
+
+## KV v2 con control dual entre equipos
+
+`scripts/kv-equipos.sh` crea un motor KV v2 llamado `equipos` con una ruta por equipo y una política por cada uno, de modo que ningún equipo puede leer ni cambiar los secretos del otro:
+
+- Rutas `equipos/equipo-a/*` y `equipos/equipo-b/*`, cada una con un secreto de ejemplo `base-datos`.
+- Políticas `equipo-a` y `equipo-b` (`policies/equipo-a.hcl` y `policies/equipo-b.hcl`): crear, leer, actualizar, borrar y listar solo bajo su propia ruta.
+- Usuarios de laboratorio `ana` (equipo A) y `beto` (equipo B) con el método `userpass`. Las contraseñas por defecto son de laboratorio; se pueden cambiar con `CLAVE_EQUIPO_A` y `CLAVE_EQUIPO_B`.
+- El motor conserva cinco versiones por secreto y exige `check-and-set` (`cas_required=true`): quien escribe debe indicar la versión que vio, así dos personas del mismo equipo no se pisan los cambios.
+
+```bash
+export VAULT_TOKEN=<token raíz del laboratorio>
+./scripts/kv-equipos.sh
+vault login -method=userpass username=ana
+vault kv get equipos/equipo-a/base-datos    # permitido
+vault kv get equipos/equipo-b/base-datos    # permission denied
+```
